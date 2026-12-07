@@ -33,6 +33,8 @@ a = Analysis(
     datas=[("idiomas", "idiomas"), ("icone.png", "."), ("LICENSE", "."), ("README.md", "."),
            ("README.pt-BR.md", "."), ("CREDITS.md", "."), ("CHANGELOG.md", ".")],
     hiddenimports=["EternalDub_core", "EternalDub_emendas", "EternalDub_audio", "EternalDub_musica", "EternalDub_i18n",
+                   "EternalDub_alinhamento", "EternalDub_master", "EternalDub_fluxo", "EternalDub_camadas", "EternalDub_mpls", "EternalDub_video", "EternalDub_legendas", "EternalRemux_bd", "EternalRemux_udf",
+                   "EternalRemux_core",
                    "detectar_atraso"],
     hookspath=[],
     runtime_hooks=[],

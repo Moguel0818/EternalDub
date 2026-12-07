@@ -100,7 +100,9 @@ class TestArquivoFinal(unittest.TestCase):
         self._info = QMessageBox.information
         QMessageBox.information = staticmethod(lambda *a, **k: self.avisos.append(a[2] if len(a) > 2 else ""))
         self.j = gui.Janela()
-        self.j.erro = lambda titulo, detalhe: self.erros.append((titulo, detalhe))
+        self.j.erro = lambda titulo, detalhe, **_kw: self.erros.append((titulo, detalhe))
+        self.perguntas = []                                 # (perguntas de sim/nao: sem janela modal nos testes)
+        self.j._confirmar = lambda texto: (self.perguntas.append(texto), True)[1]
         self.j.show()
         self.j._carregar_filme(self.filme)
 
@@ -201,12 +203,12 @@ class TestArquivoFinal(unittest.TestCase):
 
     def test_dublagem_entra_primeiro_e_a_lista_acompanha(self):
         j = self.j
-        j._adicionar_arquivos([self.dub])
+        j._adicionar_arquivos([self.dub], escolha=sinais.ESCOLHA_DUB)
         d = j.dubs[0]
         self.assertEqual(self.entram("audio"), [("dub", d), ("filme", 2), ("filme", 1)])
         self.assertEqual(j.tab.item(0, 4).text(), "Sim")                              # padrao na lista tambem
         self.assertTrue(j.chk_padrao.isChecked())
-        j._adicionar_arquivos([self.dub2])
+        j._adicionar_arquivos([self.dub2], escolha=sinais.ESCOLHA_DUB)
         d2 = j.dubs[1]
         self.assertEqual(self.entram("audio"), [("dub", d), ("dub", d2), ("filme", 2), ("filme", 1)])
         # mudar a ordem na lista de dublagens muda no arquivo final
@@ -278,7 +280,7 @@ class TestArquivoFinal(unittest.TestCase):
 
     def test_gerar_com_dublagem_e_legenda_externa(self):
         j = self.j
-        j._adicionar_arquivos([self.dub])
+        j._adicionar_arquivos([self.dub], escolha=sinais.ESCOLHA_DUB)
         j._adicionar_legendas([self.externa])
         self.j.dubs[0].nome = "Dublagem VHS"
         saida = self.gerar("final.mkv")
@@ -297,7 +299,7 @@ class TestArquivoFinal(unittest.TestCase):
 
     def test_projeto_guarda_a_organizacao(self):
         j = self.j
-        j._adicionar_arquivos([self.dub])
+        j._adicionar_arquivos([self.dub], escolha=sinais.ESCOLHA_DUB)
         j._adicionar_legendas([self.externa])
         self.selecionar(("filme", 1))
         j.b_saida_sobe.click()

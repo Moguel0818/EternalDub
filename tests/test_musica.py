@@ -169,6 +169,86 @@ class TestMedicao(unittest.TestCase):
         self.assertFalse(p["ok"])
         self.assertIsNone(p["saida"])
 
+    # ---- 1.6.7: o caso "Atlantida" (Rita Lee & Roberto de Carvalho): o clipe comeca no meio da musica, mas os
+    #      primeiros segundos dele sao OUTRO som (batidas soltas, quase silencio entre elas) e a musica entra num
+    #      corte seco aos 7,8 s. A 1.6.6 media um fade-in de 6,6 a 11,1 s (ou nem media: som de VHS gasto)
+    ENTRA = 7.8
+
+    def clipe_com_outro_som(self, wow=0.3, ruido=-45.0):
+        y = sinais.som_de_clipe(self.mus, SR_M, -20.0, 36.0, sr=8000, wow_ms=wow, ruido_db=ruido).astype(np.float64)
+        n0 = int(self.ENTRA * 8000)
+        rs = np.random.RandomState(7)
+        y[:n0] = 10 ** (ruido / 20) * rs.randn(n0)
+        inis = np.arange(1.7, self.ENTRA - 0.2, 0.47)
+        for t0 in inis + rs.uniform(-0.08, 0.08, len(inis)):      # as batidas (nao sao da musica)
+            i0, m = int(t0 * 8000), int(0.12 * 8000)
+            r = rs.randn(m) * np.exp(-np.arange(m) / (0.025 * 8000))
+            y[i0:i0 + m] += 0.5 * r / np.abs(r).max()
+        return y.astype(np.float32)
+
+    def no_lugar(self, t, tol=0.015):
+        """O corte medido em t vale se cair a menos de `tol` do certo, ou se entre os dois a musica estiver pelo menos
+        15 dB abaixo do volume tipico dela (cortar ali ou no ponto exato soa igual: so ha a pausa da musica)."""
+        if abs(t - self.ENTRA) <= tol:
+            return True
+        m = self.mus8[int(20.0 * 8000):int(56.0 * 8000)].astype(np.float64)
+        e = np.array([np.mean(m[i:i + 80] ** 2) for i in range(0, len(m) - 80, 80)])
+        a, b = sorted((t, self.ENTRA))
+        trecho = e[int(a * 100):int(b * 100) + 1]
+        return 10 * np.log10(trecho.max() / np.median(e) + 1e-12) <= -15.0
+
+    def test_outro_som_antes_da_musica_e_um_corte(self):
+        # (o ultimo e um chiado exagerado, so 8 dB abaixo da musica: ali 30 ms de folga)
+        for wow, ruido, tol in ((0.3, -45.0, 0.015), (2.0, -30.0, 0.015), (0.8, -18.0, 0.03)):
+            with self.subTest(wow=wow, ruido=ruido):
+                p = em.medir_pontas(self.clipe_com_outro_som(wow, ruido), self.mus8, [[0.0, 1e7, 20.0]], 1.0,
+                                    fim_s=36.0)
+                self.assertTrue(p["ok"], p)
+                self.assertIsNotNone(p["musica_entra"])
+                self.assertLess(abs(p["musica_entra"] - self.ENTRA), 0.2)
+                e = p["entrada"]
+                self.assertIsNotNone(e)
+                self.assertLess(e[1] - e[0], 0.06, e)                    # um corte, nao um fade
+                self.assertTrue(self.no_lugar(0.5 * (e[0] + e[1]), tol), e)
+                self.assertIsNone(p["saida"])
+
+    def test_som_gasto_com_a_sincronia_provada(self):
+        """Som de TV/VHS gasto: a semelhanca tipica fica abaixo de 0,3 (a 1.6.6 nem media as pontas). Com a musica no
+        lugar (provado pela correlacao de fase, como na fita) mede; com ela 4 s fora do lugar, continua sem medir."""
+        outra = sinais.musica(60.0, bpm=97.0, semente=21)
+        y = sinais.som_de_clipe(self.mus, SR_M, -20.0, 36.0, sr=8000).astype(np.float64)
+        z = sinais.som_de_clipe(outra, SR_M, -5.0, 36.0, sr=8000, semente=9).astype(np.float64)
+        y = (y + 4.0 * z * np.std(y) / np.std(z)).astype(np.float32)          # outra mixagem, 12 dB mais alta
+        p = em.medir_pontas(y, self.mus8, [[0.0, 1e7, 20.0]], 1.0, fim_s=36.0)
+        self.assertLess(p["ncc"], em.NCC_MIN)
+        self.assertTrue(p["ok"] and p["sinc_provada"], p)
+        errada = em.medir_pontas(y, self.mus8, [[4.0, 1e7, 20.0]], 1.0, fim_s=36.0)
+        self.assertFalse(errada["ok"])
+        self.assertEqual(errada["motivo"], "nao_bate")
+
+    def test_musica_abaixada_sob_fala_nao_e_fade(self):
+        """Cena de filme: a musica 6 a 18 dB abaixo por 8 s, com uma fala por cima, e depois no volume dela. Isso e para
+        as Camadas (a master abaixada como no clipe); a 1.6.6 media um fade-in de varios segundos (-2,9 a 16,6 s)."""
+        for abaixa in (-6.0, -12.0, -18.0):
+            with self.subTest(abaixa_db=abaixa):
+                y = sinais.som_de_clipe(self.mus, SR_M, -20.0, 36.0, sr=8000).astype(np.float64)
+                n0 = int(8.0 * 8000)
+                g = np.ones(len(y))
+                g[:n0] = 10 ** (abaixa / 20)
+                g[n0:n0 + 4000] = np.linspace(10 ** (abaixa / 20), 1, 4000)
+                y *= g
+                rs = np.random.RandomState(4)
+                for t0 in np.arange(0.4, 7.6, 0.45):
+                    i0, m = int(t0 * 8000), int(0.35 * 8000)
+                    r = rs.randn(m)
+                    fr = np.fft.rfftfreq(m, 1 / 8000)
+                    r = np.fft.irfft(np.fft.rfft(r) * np.exp(-((fr - 700) / 400) ** 2), m)
+                    y[i0:i0 + m] += 0.3 * r / np.abs(r).max() * np.hanning(m)
+                p = em.medir_pontas(y.astype(np.float32), self.mus8, [[0.0, 1e7, 20.0]], 1.0, fim_s=36.0)
+                self.assertTrue(p["ok"])
+                self.assertIsNone(p["entrada"], p)
+                self.assertIsNone(p["musica_entra"])
+
     def test_curva_de_ganho(self):
         t = np.array([0.0, 1.0, 1.5, 2.0, 3.0, 9.0, 10.0, 10.5, 11.0, 12.0])
         g = em.ganho_fades(t, [1.0, 2.0, "lin"], [10.0, 11.0, "lin"])
@@ -185,23 +265,20 @@ class TestMedicao(unittest.TestCase):
                                    atol=1e-6)
         self.assertFalse(em.CurvaGanho(None, None, 100))
 
-    def test_reconhecer_musica(self):
-        def arquivo(nome, tags=None, capa=False, idioma="", video=False):
-            faixas = [core.Faixa(idx=0, tipo="audio", codec="flac", idioma=idioma)]
+    def test_nome_da_musica(self):
+        def arquivo(nome, tags=None, capa=False, video=False):
+            faixas = [core.Faixa(idx=0, tipo="audio", codec="flac", idioma="")]
             if capa or video:
                 faixas.append(core.Faixa(idx=1, tipo="video", codec="mjpeg" if capa else "h264",
                                          disposicao={"attached_pic": 1 if capa else 0}))
             return core.Arquivo(caminho=nome, faixas=faixas, duracao=200.0, tags=tags or {})
-        clipe = core.Arquivo(caminho="clipe.mkv", duracao=230.0)
-        filme = core.Arquivo(caminho="filme.mkv", duracao=7200.0)
-        self.assertTrue(em.parece_musica(arquivo("x.flac", {"artist": "Banda"}), filme))
-        self.assertTrue(em.parece_musica(arquivo("01 - Faixa.flac", capa=True), clipe))
-        self.assertFalse(em.parece_musica(arquivo("dub.flac", idioma="por"), clipe))
-        self.assertFalse(em.parece_musica(arquivo("dub.flac"), filme))
-        self.assertFalse(em.parece_musica(arquivo("x.mkv", {"artist": "Banda"}, video=True), clipe))
+        self.assertFalse(em.tem_video(arquivo("01 - Faixa.flac", capa=True)))        # a capa do disco nao e video
+        self.assertTrue(em.tem_video(arquivo("x.mkv", video=True)))
         self.assertEqual(em.nome_da_musica(arquivo("x.flac", {"artist": "Banda", "title": "Canção"})), "Banda - Canção")
         self.assertEqual(em.nome_da_musica(arquivo("/m/03 - Minha Canção.flac")), "Minha Canção")
         self.assertAlmostEqual(em.cents(2 ** (1 / 12)), 100.0, places=6)
+        # 1.6: o programa nao adivinha mais se um audio e musica ou dublagem (quem decide e a pessoa, no assistente)
+        self.assertFalse(hasattr(em, "parece_musica"))
 
 
 # ============================================================ arquivos de verdade (FFmpeg)
@@ -261,12 +338,14 @@ class TestMontagemMusica(unittest.TestCase):
         return float(next(s for s in sondar(arq) if s["codec_type"] == "video").get("start_time") or 0.0)
 
     def test_fluxo_completo(self):
+        """Seguindo SEMPRE o clipe (como na 1.4 e na 1.5): a musica aparece e some junto com ele."""
         film = core.sondar_arquivo(self.clipe)
         r = core.detectar(self.clipe, 0, self.flac, 0, musica=True)
         self.assertEqual(r["status"], "DERIVA")
+        self.assertEqual(r["fluxo"], "musica")
         self.assertLess(abs(r["atraso_ms"] - 1000 * self.INICIO), 3)
         self.assertLess(abs(r["atempo"] - self.VELOCIDADE), 5e-5)
-        d = self.musica(atraso_ms=r["atraso_ms"], atempo=r["atempo"])
+        d = self.musica(atraso_ms=r["atraso_ms"], atempo=r["atempo"], pontas_modo="sempre")
         self.assertTrue(core.pontas_desatualizadas(d))
         core.aplicar_pontas(d, core.medir_pontas(film, 0, d))
         self.assertFalse(core.pontas_desatualizadas(d))
@@ -291,11 +370,62 @@ class TestMontagemMusica(unittest.TestCase):
             self.assertLess(abs(ms), 1.0, "t=%.0f: %.3f ms" % (t, ms))
             self.assertGreater(c, 0.9)
         # volume: normal no meio, descendo no fade-out do clipe, nada depois
-        self.assertAlmostEqual(ganho(x, self.ref, 20.0, atraso, atempo, v0), 1.0, delta=0.05)
+        # (janela de 1 s: em 0,25 s a referencia, interpolada em linha reta, perde agudos e o chimbal sobe a razao
+        # para ate 1,07 em qualquer versao do FFmpeg)
+        self.assertAlmostEqual(ganho(x, self.ref, 20.0, atraso, atempo, v0, dur=1.0), 1.0, delta=0.05)
         self.assertLess(ganho(x, self.ref, 40.5, atraso, atempo, v0), 0.75)
         self.assertLess(float(np.sqrt(np.mean(x[int((42.5 + v0) * SR_M):] ** 2))), 1e-3)
         # nada depois do fim do video
         self.assertLessEqual(len(x) / SR_M, core.fim_do_video(film) + v0 + 0.05)
+
+    def test_preservar_a_master(self):
+        """
+        1.6, modo 'auto' (o padrao): a master cabe inteira no video, entao entra INTEIRA. Os fades que o clipe faz
+        por cima do comeco e do fim dela (a TV abaixando o som) sao medidos, mas nao sao copiados.
+        """
+        film = core.sondar_arquivo(self.clipe)
+        r = core.detectar(self.clipe, 0, self.flac, 0, musica=True)
+        d = self.musica(atraso_ms=r["atraso_ms"], atempo=r["atempo"])
+        self.assertEqual(d.pontas_modo, "auto")
+        self.assertEqual(core.onde_o_video_corta(d, film), (False, False))
+        res = core.medir_pontas(film, 0, d)
+        self.assertTrue(res["ok"])
+        self.assertEqual(sorted(res["ignoradas"]), ["entrada", "saida"])      # medidos de verdade, e ignorados
+        self.assertLess(abs(res["fades_ignorados"]["saida"][1] - 42.0), 1.0)
+        self.assertLess(abs(res["fim_da_master"] - (self.INICIO + 40.0 / self.VELOCIDADE)), 0.05)
+        core.aplicar_pontas(d, res)
+        self.assertEqual((d.fade_entrada, d.fade_saida), (None, None))
+        self.assertFalse(core.pontas_desatualizadas(d))
+        saida = os.path.join(self.pasta, "inteira.mkv")
+        core.montar(film, [d], saida, False, self.ferr, lambda m: None, lambda v: None,
+                    org=core.organizar_padrao(film, [d], []))
+        v0 = self.inicio_video(saida)
+        x = decodificar(saida, 0)
+        atraso, atempo = d.atraso_ms / 1000.0, d.atempo
+        for t in (2.6, 3.0, 20.0, 40.5, 42.0):               # volume cheio do primeiro ao ultimo segundo da master
+            self.assertAlmostEqual(ganho(x, self.ref, t, atraso, atempo, v0, dur=0.4), 1.0, delta=0.06, msg=t)
+        ms, c = deslocamento_ms(x, self.ref, 41.0, atraso, atempo, v0)
+        self.assertLess(abs(ms), 1.0)
+        # trocar o modo: as pontas tem de ser medidas de novo
+        d.pontas_modo = "sempre"
+        self.assertTrue(core.pontas_desatualizadas(d))
+
+    def test_fade_falso_e_recusado(self):
+        """
+        O defeito da 1.5: com a musica fora do lugar por dezenas de ms (velocidade de fita sem corrigir), a medicao
+        das pontas "via" um fade onde o clipe tem a musica inteira, e o fade era aplicado sozinho. Agora um fade so
+        vale se o clipe estiver mesmo sem a musica (ou mais baixo) naquele trecho.
+        """
+        y = sinais.som_de_clipe(self.mus, SR_M, 2.0, 46.0, sr=8000, velocidade=1.0015)   # sem fade nenhum
+        mus8 = sinais.para_8k(self.mus, SR_M)
+        for atraso in (2.0, 2.012, 1.985):                   # no lugar, e 12 / 15 ms fora (a deriva sem correcao)
+            p = em.medir_pontas(y, mus8, [[atraso, 1e7, 0.0]], 1.0, fim_s=46.0)
+            self.assertIsNone(p.get("entrada"), (atraso, p))
+            self.assertIsNone(p.get("saida"), (atraso, p))
+        # com o atraso de 2,0 s a 1.5 inventava um fade-out de 40,0 a 40,95 s; agora ele e medido e RECUSADO
+        p = em.medir_pontas(y, mus8, [[2.0, 1e7, 0.0]], 1.0, fim_s=46.0)
+        self.assertTrue(p["ok"])
+        self.assertEqual(p["recusadas"], ["saida"])
 
     def test_copia_exata_quando_cabe(self):
         film = core.sondar_arquivo(self.clipe_longo)
@@ -339,8 +469,10 @@ class TestMontagemMusica(unittest.TestCase):
                         fade_saida=[38.0, 42.0, "cos"])
         lim = core.limite_da_faixa(d, film)
         final = os.path.join(self.pasta, "previa_ref.flac")
-        core.montar_por_pedacos(d.arquivo, d.faixa, core.pedacos_efetivos(d), d.atempo, final, self.ferr,
-                                limite_s=lim, modo_velocidade="fita", fades=d.fades(), dur_s=core.duracao_da_faixa(d))
+        rel = core.master.montar_musica(d.arquivo, d.faixa, core.pedacos_efetivos(d), d.atempo, final, self.ferr,
+                                        limite_s=lim, fades=d.fades())       # (o que core.montar usa numa musica)
+        self.assertFalse(rel["copia_exata"])                                # velocidade de fita: reamostrada
+        self.assertTrue(rel["conferido"])
         ref = sinais.decodificar(final)                                     # 48 kHz mono, como a previa
         for t0, t1 in ((1.5, 5.0), (20.0, 23.0), (37.0, 44.0)):
             blocos = []
@@ -461,8 +593,10 @@ class TestJanelaMusica(unittest.TestCase):
         self._info = QMessageBox.information
         QMessageBox.information = staticmethod(lambda *a, **k: self.avisos.append(a[2] if len(a) > 2 else ""))
         self.j = self.gui.Janela()
-        self.j.erro = lambda titulo, detalhe: self.erros.append((titulo, detalhe))
+        self.j.erro = lambda titulo, detalhe, **_kw: self.erros.append((titulo, detalhe))
         self.j._perguntar_velocidade = lambda r, mus: "fita"
+        self.perguntas = []                                 # (perguntas de sim/nao: sem janela modal nos testes)
+        self.j._confirmar = lambda texto: (self.perguntas.append(texto), True)[1]
         self.j.show()
         self.j._carregar_filme(self.clipe)
 
@@ -483,14 +617,18 @@ class TestJanelaMusica(unittest.TestCase):
 
     def test_videoclipe_de_ponta_a_ponta(self):
         j = self.j
-        j._adicionar_arquivos([self.flac])                    # (como ao arrastar: descobre que e musica pelas tags)
+        # 1.6: o fluxo e o idioma vem da escolha da pessoa no assistente (as tags do arquivo nao decidem nada)
+        j._adicionar_arquivos([self.flac], escolha={"fluxo": "musica", "idioma": "por", "pontas": "sempre",
+                                                    "idioma_no_clipe": True})
         self.assertEqual(len(j.dubs), 1)
         d = j.dubs[0]
         self.assertTrue(d.eh_musica())
+        self.assertEqual((d.idioma, d.pontas_modo), ("por", "sempre"))
         self.assertEqual(d.nome, "Banda Teste - Canção Teste")
         self.assertEqual(d.modo_velocidade, "fita")
         self.assertEqual(j.editor.title(), "Música selecionada")
         self.assertEqual(j.cmb_tipo.currentData(), "musica")
+        self.assertEqual(j.cmb_pontas.currentData(), "sempre")
         self.assertFalse(j.caixa_pontas.isHidden())
         self.assertEqual(j.b_padrao_saida.text(), "Aplicar o padrão de videoclipe")
         audio_saida = [k for k in core.itens_saida(j.film, j.dubs, j.legendas, j._organizacao())["audio"]]
@@ -513,20 +651,60 @@ class TestJanelaMusica(unittest.TestCase):
         self.assertTrue(sugestao[0].endswith("Banda - Canção (VHS)_musica.mkv"), sugestao)
         self.assertTrue(self.esperar(lambda: not j._ocupado(), 120), "a geracao nao terminou")
         self.assertEqual(self.erros, [])
+        self.assertEqual(self.perguntas, [])                  # nenhuma faixa sem idioma: nada a perguntar
         st = sondar(saida)
         aud = [s for s in st if s["codec_type"] == "audio"]
         self.assertEqual([(s["codec_name"], s["disposition"]["default"]) for s in aud], [("flac", 1), ("flac", 0)])
+        # o som original do clipe estava sem idioma: levou o da musica (opcao do assistente), sem tocar no original
+        self.assertEqual([s["tags"].get("language") for s in aud], ["por", "por"])
         self.assertEqual(aud[0]["tags"].get("title"), "Banda Teste - Canção Teste")
         self.assertTrue(any("sincronizada" in a for a in self.avisos), self.avisos)  # conferencia automatica
-        # trocar o tipo para dublagem volta ao padrao BDRemux
+        # 1.6: os idiomas foram conferidos no arquivo; a sincronia foi medida nele, a cada segundo
+        registro = j.txt_log.toPlainText()
+        self.assertIn("idiomas gravados e conferidos no arquivo", registro)
+        self.assertIn("sincronia medida no arquivo gerado", registro)
+        self.assertNotIn("ATENÇÃO, mais de 5 ms fora", registro)
+        # trocar o fluxo para dublagem: a pessoa confirma, e a sincronia medida pelo fluxo de musica e apagada
+        self.assertNotEqual(d.atraso_ms, 0)
+        respostas = [False, True]
+        j._confirmar = lambda texto: respostas.pop(0)         # (a troca de fluxo pede confirmacao)
         j.cmb_tipo.setCurrentIndex(j.cmb_tipo.findData("dublagem"))
-        self.assertFalse(d.eh_musica())
+        self.assertTrue(d.eh_musica())                        # respondeu Nao: nada muda
+        self.assertEqual(j.cmb_tipo.currentData(), "musica")
+        j.cmb_tipo.setCurrentIndex(j.cmb_tipo.findData("dublagem"))
+        self.assertFalse(d.eh_musica())                       # respondeu Sim
+        self.assertEqual((d.atraso_ms, d.atempo, d.fade_saida, d.pontas_sinc, d.modo_velocidade),
+                         (0, 1.0, None, "", "tempo"))
         self.assertEqual(j.editor.title(), "Dublagem selecionada")
         self.assertTrue(j.caixa_pontas.isHidden())
 
+    def test_preservar_a_master_avisa_do_fade_ignorado(self):
+        """Modo 'auto': o clipe faz fade-out de 27 a 30 s e a master vai ate 31,5 s, dentro do video: entra inteira."""
+        j = self.j
+        j._adicionar_arquivos([self.flac], escolha={"fluxo": "musica", "idioma": "eng", "pontas": "auto"})
+        d = j.dubs[0]
+        j.acao_detectar()
+        self.assertTrue(self.esperar(lambda: not j._ocupado() and d.pontas_sinc), "a deteccao nao terminou")
+        self.assertEqual(self.erros, [])
+        self.assertIsNone(d.fade_saida)
+        self.assertIn("master cabe inteira", j.lbl_pontas.text())
+        self.assertIn("o clipe faz um fade no fim", j.txt_log.toPlainText())
+        # a master vai tocar 1,5 s a mais que o fade do clipe: menos de 2 s, nao precisa de aviso em janela
+        self.assertFalse(any("vai tocar INTEIRA" in a for a in self.avisos), self.avisos)
+        j._avisar_fade_ignorado(d, {"fades_ignorados": {"saida": [20.0, 23.0, "lin"]}, "fim_da_master": 31.5})
+        self.assertTrue(any("vai tocar INTEIRA" in a for a in self.avisos), self.avisos)
+        n = len(self.avisos)
+        j._avisar_fade_ignorado(d, {"fades_ignorados": {"saida": [20.0, 23.0, "lin"]}, "fim_da_master": 31.5})
+        self.assertEqual(len(self.avisos), n)                 # (uma vez por faixa)
+        # trocar para "Seguir sempre o clipe" mede de novo e o fade passa a valer
+        j.cmb_pontas.setCurrentIndex(j.cmb_pontas.findData("sempre"))
+        self.assertTrue(self.esperar(lambda: not j._ocupado() and d.fade_saida is not None), "nao mediu de novo")
+        self.assertEqual(d.pontas_modo, "sempre")
+        self.assertIn("fim:", j.lbl_pontas.text())
+
     def test_projeto_guarda_a_musica(self):
         j = self.j
-        j._adicionar_arquivos([self.flac], como_musica=True)
+        j._adicionar_arquivos([self.flac], escolha=sinais.ESCOLHA_MUS)
         d = j.dubs[0]
         d.atraso_ms, d.fade_saida = 1500, [27.0, 30.0, "lin"]
         d.pontas_sinc = core.assinatura_sinc(d)

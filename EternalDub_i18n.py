@@ -23,7 +23,7 @@ import os
 import sys
 from pathlib import Path
 
-VERSAO_IDIOMAS = "1.4"
+VERSAO_IDIOMAS = "1.7.0"
 
 NOME_PT = "Português (Brasil)"
 _atual = "pt"
@@ -128,12 +128,92 @@ def do_sistema():
     return para_codigo(v) if v else "pt"
 
 
-def tr(texto):
-    """Traduz um texto da interface (a chave e o texto em portugues)."""
+def _traduzir(texto):
     if _atual == "pt":
         return texto
     t = _textos.get(texto)
     return t if t is not None else _textos_en.get(texto, texto)
+
+
+def tr(texto):
+    """
+    Traduz um texto da interface (a chave e o texto em portugues). 1.7: com o modo SHOW ligado (definir_show), os
+    textos do fluxo de musica falam de video/show em vez de clipe/videoclipe (TEXTOS_SHOW e trocar_para_show).
+    """
+    if not _show:
+        return _traduzir(texto)
+    outro = TEXTOS_SHOW.get(texto)
+    if outro is not None:
+        return _traduzir(outro)
+    return trocar_para_show(_traduzir(texto))
+
+
+# ----------------------------------------------------------------- 1.7: SHOW / AO VIVO
+# No fluxo de musica, os textos foram escritos para VIDEOCLIPES ("o som do clipe", "padrao de videoclipe"). Num SHOW
+# (o video de uma apresentacao e um audio melhor dela) a mesma mensagem fala do VIDEO. Em cada idioma so trocam
+# palavras do MESMO genero gramatical (os artigos e as contracoes continuam certos: o clipe -> o video, le clip ->
+# le film, der Clip -> der Mitschnitt). Os textos que mudam de sentido (nao so de palavra) ficam em TEXTOS_SHOW, com
+# traducao propria.
+_show = False
+_TROCAS_SHOW = {
+    "pt": ((r"\bvideoclipes\b", "shows"), (r"\bvideoclipe\b", "show"), (r"\bVideoclipe\b", "Show"),
+           (r"\bclipes\b", "vídeos"), (r"\bclipe\b", "vídeo"), (r"\bClipes\b", "Vídeos"), (r"\bClipe\b", "Vídeo"),
+           (r"^Música (%d|\d+)\b", r"Show \1")),
+    "en": ((r"\bmusic videos\b", "concert videos"), (r"\bmusic video\b", "concert video"),
+           (r"\bMusic videos\b", "Concert videos"), (r"\bMusic video\b", "Concert video"), (r"\bclips\b", "videos"),
+           (r"\bclip\b", "video"), (r"\bClips\b", "Videos"), (r"\bClip\b", "Video"), (r"^Music (%d|\d+)\b", r"Show \1")),
+    "es": ((r"\bvideoclips\b", "conciertos"), (r"\bvideoclip\b", "concierto"), (r"\bVideoclips\b", "Conciertos"),
+           (r"\bVideoclip\b", "Concierto"), (r"\bclips\b", "vídeos"), (r"\bclip\b", "vídeo"), (r"\bClips\b", "Vídeos"),
+           (r"\bClip\b", "Vídeo"), (r"^Música (%d|\d+)\b", r"Concierto \1")),
+    "fr": ((r"\bclips vidéo\b", "concerts filmés"), (r"\bclip vidéo\b", "concert filmé"), (r"\bvidéoclips?\b", "concert"),
+           (r"\bclips\b", "films"), (r"\bclip\b", "film"), (r"\bClips\b", "Films"), (r"\bClip\b", "Film"),
+           (r"^Musique (%d|\d+)\b", r"Concert \1")),
+    "it": ((r"\bvideoclip\b", "concerto"), (r"\bVideoclip\b", "Concerto"), (r"\bclip\b", "video"), (r"\bClip\b", "Video"),
+           (r"^Musica (%d|\d+)\b", r"Concerto \1")),
+    "de": ((r"\bMusikvideos\b", "Konzertmitschnitte"), (r"\bMusikvideo\b", "Konzertmitschnitt"),
+           (r"\bClip-Ton", "Video-Ton"), (r"\bClipton", "Videoton"), (r"\bOriginal-Clips\b", "Original-Mitschnitts"),
+           (r"\bVHS-Clip\b", "VHS-Mitschnitt"), (r"\bClips\b", "Mitschnitts"), (r"\bClip\b", "Mitschnitt"),
+           (r"^Musik (%d|\d+)\b", r"Konzert \1")),
+}
+_TROCAS_COMPILADAS = {}
+
+# textos que, num show, dizem OUTRA coisa (a chave e o texto do videoclipe; o valor, o do show, traduzido a parte)
+TEXTOS_SHOW = {
+    "Música selecionada": "Show selecionado",
+    "Adicionar música (videoclipe)": "Adicionar música (videoclipe ou show)",
+    "Começo e fim da música:": "Começo e fim do show:",
+    "Preservar a master: seguir o clipe só onde o vídeo corta a música (recomendado)":
+    "Preservar o áudio do show: seguir o vídeo só onde ele corta o som (recomendado)",
+    "Nunca mexer no volume da música": "Nunca mexer no volume do áudio do show",
+    "O fluxo desta faixa, escolhido no assistente de entrada. Dublagem: fala por cima do filme. Música: a mesma "
+    "gravação do videoclipe em alta qualidade. Trocar o fluxo apaga a sincronia já medida (cada fluxo mede e monta "
+    "de um jeito).":
+    "O fluxo desta faixa, escolhido no assistente de entrada. Dublagem: fala por cima do filme. Música: a mesma "
+    "gravação do videoclipe em alta qualidade. Show: um áudio melhor da mesma apresentação. Trocar o fluxo apaga a "
+    "sincronia já medida (cada fluxo mede e monta de um jeito).",
+}
+
+
+def definir_show(ativo):
+    """Liga (ou desliga) os textos de SHOW no fluxo de musica (a faixa de musica em uso e o audio de um show)."""
+    global _show
+    _show = bool(ativo)
+
+
+def em_show():
+    return _show
+
+
+def trocar_para_show(texto):
+    """O texto (ja traduzido) com as palavras de videoclipe trocadas pelas de show, no idioma atual."""
+    regras = _TROCAS_COMPILADAS.get(_atual)
+    if regras is None:
+        import re
+        regras = [(re.compile(a, re.M), b) for a, b in _TROCAS_SHOW.get(_atual, ())]
+        _TROCAS_COMPILADAS[_atual] = regras
+    for rx, novo in regras:
+        texto = rx.sub(novo, texto)
+    return texto
 
 
 def N_(texto):

@@ -55,7 +55,7 @@ except ImportError:                      # o detector tambem funciona sozinho, e
     rot_conf = rot_metodo = tr
     _definir_idioma = _idioma_sistema = _idiomas_disponiveis = None
 
-VERSAO_DETECTOR = "1.4"     # tem de ser igual a do EternalDub_core.py
+VERSAO_DETECTOR = "1.7.0"    # tem de ser igual a do EternalDub_core.py
 
 # ----------------------------------------------------------------- configuracao
 SR_AUDIO = 8000            # taxa de amostragem usada na analise de audio
@@ -394,8 +394,17 @@ def busca_global(a, b, taxa, max_offset_s, candidatos=None):
     return escolhido, tabela
 
 
-def verificar_janelas(a, br, taxa, off_s, janela_s=60.0, folga_s=20.0):
-    """Mede o atraso em varios trechos da dublagem (ja na velocidade escolhida)."""
+Z_LONGE = Z_MIN_JANELA + 2.0   # 1.6.8: trecho achado LONGE do atraso principal precisa de prova maior (busca maior)
+
+
+def verificar_janelas(a, br, taxa, off_s, janela_s=60.0, folga_s=20.0, folga_larga_s=None):
+    """
+    Mede o atraso em varios trechos da dublagem (ja na velocidade escolhida).
+    1.6.8: um trecho que NAO e achado a +-folga_s do atraso principal e procurado de novo a +-folga_larga_s
+    (o max_offset da analise). Antes, um corte de censura maior que a folga (no caso real, 48,6 s cortados de um
+    episodio) deixava todos os trechos depois dele "sem resposta", e a analise completa dizia so "VELOCIDADE": a
+    dublagem ficava 48 s adiantada dali em diante. Achado longe so conta com pontuacao >= Z_LONGE.
+    """
     w = int(janela_s * taxa)
     folga = int(folga_s * taxa)
     centro = int(round(off_s * taxa))
@@ -406,6 +415,12 @@ def verificar_janelas(a, br, taxa, off_s, janela_s=60.0, folga_s=20.0):
         if c is None:
             continue
         off, z = pico(c, centro - folga, taxa)
+        if z < Z_MIN_JANELA and folga_larga_s and folga_larga_s > folga_s:
+            larga = int(folga_larga_s * taxa)
+            off2, z2 = pico(correlacao(a[:, max(i0, 0):], br[:, i0:i0 + w], centro - larga, centro + larga),
+                            centro - larga, taxa)
+            if z2 >= Z_LONGE:
+                off, z = off2, z2
         out.append({"t": (i0 + w / 2) / taxa, "offset": off, "z": z})
     return out
 
@@ -476,7 +491,8 @@ def janela_para(dur_s):
 def analisar(nome, a, b, taxa, args):
     escolhido, tabela = busca_global(a, b, taxa, args.max_offset)
     br = reamostrar(b, escolhido["r"])
-    janelas = verificar_janelas(a, br, taxa, escolhido["offset"], janela_s=args.janela)
+    janelas = verificar_janelas(a, br, taxa, escolhido["offset"], janela_s=args.janela,
+                                folga_larga_s=getattr(args, "max_offset", None))
     res = interpretar(janelas, escolhido, args.tolerancia / 1000.0)
     res["metodo"] = nome
     res["faixa_dub"] = args.faixa_dub
@@ -519,6 +535,29 @@ MAPA_TOLERANCIA = 10.0   # pontos de emenda "quase empatados" (soma de semelhanc
 MAPA_RAIO_PAUSA = 3.0    # s: ate onde procurar uma pausa da dublagem em volta do melhor ponto
 MAPA_Z_BOM = 5.0         # janela "boa" (confiavel) para um atraso
 MAPA_Z_FRACO = 3.0       # trecho sem janela boa so muda o atraso se a pontuacao mediana chegar a isto
+# 1.6.8: CENSO dos atrasos. O mapa so enxergava atrasos a +-20 s do principal (ou ate o maior trecho visto na
+# deteccao, quando ela passava os trechos). Um corte de censura maior que isso (no caso real, 48,6 s cortados de um
+# episodio) ficava de fora: o caminho seguia por atrasos errados (+16 a +20 s) e a dublagem ficava ~30 s adiantada
+# dali em diante. Agora, antes do mapa, cada janela de 8 s do filme e procurada numa faixa grande da dublagem
+# (+-CENSO_ALCANCE_MIN a +-CENSO_ALCANCE_MAX s) com as caracteristicas somadas de 5 em 5 quadros (10 por segundo:
+# leve), e todo atraso visto em pelo menos CENSO_MIN janelas com pontuacao >= CENSO_Z entra no mapa.
+CENSO_TAXA = 10.0        # quadros/s do censo
+CENSO_JANELA = 8.0       # s
+CENSO_PASSO = 4.0        # s
+CENSO_Z = 7.0            # pontuacao minima de uma janela do censo
+CENSO_JUNTAR = 0.15      # s: atrasos assim proximos sao o mesmo
+CENSO_MIN = 2            # janelas que precisam concordar
+CENSO_ALCANCE_MIN = 180.0
+CENSO_ALCANCE_MAX = 900.0
+MAPA_BANDA = 4.0         # s em volta de cada atraso do censo
+MAPA_CELULAS_MAX = 40e6  # janelas x atrasos acima disto: so as faixas de atraso (com intervalos mortos entre elas)
+# 1.6.8: emenda em que a dublagem NAO tem um pedaco do filme (silencio > 0). O ponto vem do modelo de BURACO: antes
+# da emenda vale o atraso de antes; o pedaco do filme de tamanho `silencio` logo depois nao conta para nenhum dos
+# dois lados; depois dele vale o atraso de depois. (O modelo antigo comparava os dois atrasos tambem DENTRO do
+# pedaco que falta, onde nenhum combina: ali o ponto andava ao acaso, ate 2 s no caso real.)
+MAPA_RAIO_PAUSA_BURACO = 1.0   # s: ate onde procurar uma pausa da dublagem em volta do melhor ponto de um buraco
+MAPA_TOLERANCIA_BURACO = 3.0   # num buraco, so pontos quase empatados mesmo (~4 quadros de 20 ms): o corte da
+#                                dublagem esta onde ele esta (numa censura, nao precisa ser numa pausa)
 
 
 def _max_vizinhos(x, k):
@@ -617,13 +656,156 @@ def curvas_mapa(a, b, taxa, centro_s, janela_s=MAPA_JANELA, passo_s=MAPA_PASSO, 
     return (ini + w / 2.0) / taxa, Z, c0 - lq
 
 
+def _decimar(x, k):
+    """Soma de k em k quadros (media), por linha."""
+    n = x.shape[1] // k
+    return x[:, :n * k].reshape(x.shape[0], n, k).mean(axis=2)
+
+
+def atrasos_presentes(a, b, taxa, centro_s, alcance_s, cancelar=None, prog=None):
+    """
+    1.6.8: CENSO dos atrasos que existem entre o filme (a) e a dublagem (b, ja na velocidade do filme), em
+    +-alcance_s em volta de centro_s. Cada janela de CENSO_JANELA s do filme (a cada CENSO_PASSO s) e procurada na
+    dublagem; os melhores atrasos com pontuacao >= CENSO_Z sao agrupados (CENSO_JUNTAR) e os grupos com pelo menos
+    CENSO_MIN janelas sao devolvidos: [{"atraso", "janelas", "z", "ini", "fim"}] (s), em ordem de atraso.
+    So serve para saber ONDE procurar (o mapa mede de novo, quadro a quadro).
+    """
+    k = max(1, int(round(taxa / CENSO_TAXA)))
+    tx = taxa / k
+    A, B = normalizar(_decimar(a, k)), normalizar(_decimar(b, k))
+    w, h = int(CENSO_JANELA * tx), max(1, int(CENSO_PASSO * tx))
+    R, c0 = int(alcance_s * tx), int(round(centro_s * tx))
+    if A.shape[1] < w or B.shape[1] < w:
+        return []
+    nfft = prox_pot2(w + 2 * R)
+    vistos = []
+    inicios = range(0, A.shape[1] - w + 1, h)
+    for n, i0 in enumerate(inicios):
+        if n % 100 == 0:
+            if cancelar is not None and cancelar.is_set():
+                raise Cancelado()
+            if prog:
+                prog(n / max(1, len(inicios)))
+        d_ini = i0 - c0 - R
+        a0, a1 = max(d_ini, 0), min(d_ini + w + 2 * R, B.shape[1])
+        if a1 - a0 < w:
+            continue
+        seg = np.zeros((B.shape[0], w + 2 * R), np.float32)
+        seg[:, a0 - d_ini:a1 - d_ini] = B[:, a0:a1]
+        S = np.fft.rfft(seg, nfft, axis=1) * np.conj(np.fft.rfft(A[:, i0:i0 + w], nfft, axis=1))
+        c = np.fft.irfft(S.sum(axis=0), nfft)[:2 * R + 1][::-1]
+        dp = c.std()
+        if dp <= 0:
+            continue
+        z = (c - c.mean()) / dp
+        q = int(np.argmax(z))
+        if z[q] >= CENSO_Z:
+            vistos.append(((c0 - R + q) / tx, float(z[q]), (i0 + w / 2.0) / tx))
+    vistos.sort()
+    grupos = []
+    for atr, z, t in vistos:
+        if grupos and atr - grupos[-1][-1][0] <= CENSO_JUNTAR:
+            grupos[-1].append((atr, z, t))
+        else:
+            grupos.append([(atr, z, t)])
+    out = []
+    for g in grupos:
+        if len(g) < CENSO_MIN:
+            continue
+        out.append({"atraso": float(np.median([x[0] for x in g])), "janelas": len(g),
+                    "z": float(np.median([x[1] for x in g])), "ini": float(min(x[2] for x in g)),
+                    "fim": float(max(x[2] for x in g))})
+    return out
+
+
+def alcance_do_censo(dur_filme, dur_dub_esticada):
+    """1.6.8: ate onde o censo procura: a diferenca de duracao + 2 min (minimo 3 min, maximo 15 min)."""
+    dif = abs(float(dur_filme or 0) - float(dur_dub_esticada or 0))
+    return float(min(CENSO_ALCANCE_MAX, max(CENSO_ALCANCE_MIN, dif + 120.0)))
+
+
+def bandas_do_mapa(centro_s, alcance_s, presentes, banda_s=MAPA_BANDA):
+    """
+    1.6.8: faixas de atraso (s) que o mapa examina: a de sempre (centro_s +- alcance_s) e +-banda_s em volta de cada
+    atraso do censo, juntadas quando se tocam (ou ficam a menos de MAPA_PERTO_S + 1 s). Em ordem.
+    """
+    faixas = [(centro_s - alcance_s, centro_s + alcance_s)]
+    faixas += [(p["atraso"] - banda_s, p["atraso"] + banda_s) for p in presentes or ()]
+    faixas.sort()
+    out = []
+    for lo, hi in faixas:
+        if out and lo <= out[-1][1] + MAPA_PERTO_S + 1.0:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
+
+
+def curvas_bandas(a, b, taxa, bandas, janela_s=MAPA_JANELA, passo_s=MAPA_PASSO, cancelar=None, prog=None):
+    """
+    1.6.8: como curvas_mapa, mas so nas faixas de atraso `bandas` [(lo_s, hi_s), ...] (em ordem, separadas), com
+    um intervalo MORTO de MAPA_PERTO_S + 1 s entre elas (o Viterbi nunca "anda perto" de uma faixa para outra).
+    Devolve (tempos, Z, L, vivo): L[q] = atraso da coluna q em quadros (crescente); vivo[q] = coluna de verdade.
+    A pontuacao z de cada janela e calculada sobre todas as colunas vivas juntas.
+    """
+    w, h = int(janela_s * taxa), max(1, int(passo_s * taxa))
+    morto = int((MAPA_PERTO_S + 1.0) * taxa) + 1
+    L, vivo, partes = [], [], []
+    for j, (lo, hi) in enumerate(bandas):
+        f0, f1 = int(np.floor(lo * taxa)), int(np.ceil(hi * taxa))
+        if j:
+            base = L[-1] + 1
+            L.extend(range(base, base + morto))
+            vivo.extend([False] * morto)
+        partes.append((len(L), f0, f1))
+        L.extend(range(f0, f1 + 1))
+        vivo.extend([True] * (f1 - f0 + 1))
+    L, vivo = np.array(L, np.int64), np.array(vivo, bool)
+    ini = np.arange(0, max(1, a.shape[1] - w + 1), h)
+    Z = np.full((len(ini), len(L)), -10.0, np.float32)
+    for k, i0 in enumerate(ini):
+        if k % 200 == 0:
+            if cancelar is not None and cancelar.is_set():
+                raise Cancelado()
+            if prog:
+                prog(k / len(ini))
+        if i0 + w > a.shape[1]:
+            continue
+        brutos = []
+        for col0, f0, f1 in partes:
+            lq = f1 - f0
+            d_ini = i0 - f1
+            a0, a1 = max(d_ini, 0), min(d_ini + w + lq, b.shape[1])
+            if a1 - a0 < w:
+                brutos.append((col0, None, lq + 1))
+                continue
+            nfft = prox_pot2(2 * w + lq)
+            seg = np.zeros((b.shape[0], w + lq), np.float32)
+            seg[:, a0 - d_ini:a1 - d_ini] = b[:, a0:a1]
+            S = np.fft.rfft(seg, nfft, axis=1) * np.conj(np.fft.rfft(a[:, i0:i0 + w], nfft, axis=1))
+            brutos.append((col0, np.fft.irfft(S.sum(axis=0), nfft)[:lq + 1][::-1], lq + 1))
+        val = [c for _, c, _ in brutos if c is not None]
+        if not val:
+            continue
+        todos = np.concatenate(val)
+        dp = todos.std()
+        if dp <= 0:
+            continue
+        mu = todos.mean()
+        for col0, c, n in brutos:
+            if c is not None:
+                Z[k, col0:col0 + n] = (c - mu) / dp
+    return (ini + w / 2.0) / taxa, Z, L, vivo
+
+
 def mapa_trechos(a, b, taxa, centro_s, energia_dub=None, taxa_energia=100.0, dur_filme=None, dur_dub=None,
-                 alcance_s=MAPA_ALCANCE, msg=None, prog=None, cancelar=None):
+                 alcance_s=MAPA_ALCANCE, msg=None, prog=None, cancelar=None, bandas=None):
     """
     Mapa de sincronia por trechos.
       a: caracteristicas do filme;  b: da dublagem JA na velocidade do filme (reamostrar);
       centro_s: atraso principal (da deteccao);  energia_dub: RMS da dublagem a cada 1/taxa_energia s
       (na mesma linha do tempo de b), usada para preferir pausas nas emendas.
+      bandas: 1.6.8: faixas de atraso a examinar [(lo_s, hi_s), ...] (bandas_do_mapa); None = centro_s +- alcance_s.
     Devolve dict:
       trechos: [{ini, fim, atraso, boas, z}]  (tempo do filme, s)
       cortes:  [{t, delta, lo, hi}]  delta > 0: silencio de delta s no filme;  delta < 0: sai |delta| s da dublagem
@@ -632,11 +814,36 @@ def mapa_trechos(a, b, taxa, centro_s, energia_dub=None, taxa_energia=100.0, dur
     """
     msg = msg or (lambda m: None)
     prog = prog or (lambda f: None)
-    tempos, Z, q0 = curvas_mapa(a, b, taxa, centro_s, alcance_s=alcance_s, cancelar=cancelar,
-                                prog=lambda f: prog(0.75 * f))
+    if bandas is not None and len(bandas) == 1:      # uma faixa so: o mesmo calculo de sempre
+        lo_b, hi_b = bandas[0]
+        centro_s, alcance_s, bandas = round((lo_b + hi_b) / 2.0, 9), round((hi_b - lo_b) / 2.0, 9), None
+    if bandas is None:
+        tempos, Z, q0 = curvas_mapa(a, b, taxa, centro_s, alcance_s=alcance_s, cancelar=cancelar,
+                                    prog=lambda f: prog(0.75 * f))
+        L, vivo = q0 + np.arange(Z.shape[1], dtype=np.int64), None
+    else:
+        tempos, Z, L, vivo = curvas_bandas(a, b, taxa, bandas, cancelar=cancelar, prog=lambda f: prog(0.75 * f))
     if len(tempos) < 2:
         raise RuntimeError(tr("áudio curto demais para analisar"))
+
+    def lag(qf):
+        """Atraso (s) da posicao (fracionaria) qf de uma coluna."""
+        k = int(round(qf))
+        return (float(L[k]) + (qf - k)) / taxa
+
+    def coluna(atraso):
+        """Coluna (viva) do atraso `atraso` (s), ou a mais perto dele."""
+        f = int(round(atraso * taxa))
+        if vivo is None:
+            return f - int(L[0])
+        q = int(np.clip(np.searchsorted(L, f), 0, len(L) - 1))
+        if vivo[q] and L[q] == f:
+            return q
+        vivas = np.flatnonzero(vivo)
+        return int(vivas[np.argmin(np.abs(L[vivas] - f))])
     E = np.clip(Z - MAPA_PISO, 0, 13).astype(np.float32)
+    if vivo is not None:
+        E[:, ~vivo] = -1.0                          # intervalo morto entre faixas: nunca escolhido
     caminho = _viterbi_atrasos(E, MAPA_CUSTO_PERTO, MAPA_CUSTO_LONGE, int(MAPA_PERTO_S * taxa), cancelar)
     prog(0.85)
     # trechos com atraso constante (atraso refinado pela soma das curvas das janelas boas)
@@ -649,7 +856,7 @@ def mapa_trechos(a, b, taxa, centro_s, energia_dub=None, taxa_energia=100.0, dur
         q = int(caminho[k])
         boas = [i for i in range(k, j + 1) if Z[i, q] >= MAPA_Z_BOM]
         soma = Z[boas].sum(0) if boas else Z[k:j + 1].sum(0)
-        trechos.append({"i0": k, "i1": j, "atraso": (q0 + _pico_perto(soma, q, 5)) / taxa, "boas": boas,
+        trechos.append({"i0": k, "i1": j, "atraso": lag(_pico_perto(soma, q, 5)), "boas": boas,
                         "z": float(np.median(Z[k:j + 1, q]))})
         k = j + 1
     # trecho sem NENHUMA janela confiavel e com evidencia fraca (pontuacao mediana < MAPA_Z_FRACO) nao
@@ -664,7 +871,7 @@ def mapa_trechos(a, b, taxa, centro_s, energia_dub=None, taxa_energia=100.0, dur
                 viz = [trechos[i - 1]]
             if viz:
                 def apoio(v):
-                    q = int(round(v["atraso"] * taxa)) - q0
+                    q = coluna(v["atraso"])
                     return float(Z[t["i0"]:t["i1"] + 1, min(max(q, 0), Z.shape[1] - 1)].sum())
                 t["atraso"] = max(viz, key=apoio)["atraso"]
     juntos = []
@@ -683,14 +890,14 @@ def mapa_trechos(a, b, taxa, centro_s, energia_dub=None, taxa_energia=100.0, dur
     sxy = sxx = 0.0
     pontos = []
     for t in trechos:
-        q = int(round(t["atraso"] * taxa)) - q0
+        q = coluna(t["atraso"])
         if not (0 <= q < Z.shape[1]):
             continue
         ii = [i for i in range(t["i0"], t["i1"] + 1) if Z[i, q] >= MAPA_Z_BOM]
         if len(ii) < 3:
             continue
         tt = tempos[ii]
-        yy = np.array([(q0 + _pico_perto(Z[i], q, 3)) / taxa for i in ii])
+        yy = np.array([lag(_pico_perto(Z[i], q, 3)) for i in ii])
         tt, yy = tt - tt.mean(), yy - yy.mean()
         sxy += float((tt * yy).sum())
         sxx += float((tt * tt).sum())
@@ -706,6 +913,14 @@ def mapa_trechos(a, b, taxa, centro_s, energia_dub=None, taxa_energia=100.0, dur
     nbandas = a.shape[0]
     cortes = []
     t_min = 0.0
+
+    def semelhanca_em(uu, atraso):
+        """Semelhanca quadro a quadro do filme nos quadros uu com a dublagem no atraso `atraso`."""
+        jb = uu - int(round(atraso * taxa))
+        ok = (uu >= 0) & (uu < a.shape[1]) & (jb >= 0) & (jb < b.shape[1])
+        s_ = np.zeros(len(uu), np.float32)
+        s_[ok] = (a[:, uu[ok]] * b[:, jb[ok]]).sum(0) / nbandas
+        return s_
     for k in range(len(trechos) - 1):
         A, B = trechos[k], trechos[k + 1]
         lo = tempos[A["boas"][-1]] if A["boas"] else tempos[A["i0"]]
@@ -715,19 +930,26 @@ def mapa_trechos(a, b, taxa, centro_s, energia_dub=None, taxa_energia=100.0, dur
         if hi <= lo + 0.1:
             lo, hi = lo - 0.5, lo + 0.6
         u = np.arange(max(0, int(lo * taxa)), max(1, min(a.shape[1], int(hi * taxa))))
-
-        def semelhanca(atraso):
-            jb = u - int(round(atraso * taxa))
-            ok = (jb >= 0) & (jb < b.shape[1])
-            s_ = np.zeros(len(u), np.float32)
-            s_[ok] = (a[:, u[ok]] * b[:, jb[ok]]).sum(0) / nbandas
-            return s_
-        D = np.concatenate([[0.0], np.cumsum(semelhanca(A["atraso"]) - semelhanca(B["atraso"]))])
+        delta = B["atraso"] - A["atraso"]
+        nd = int(round(delta * taxa))
         tc = np.concatenate([u, [u[-1] + 1]]) / taxa                 # D[i]: emenda logo antes de tc[i]
+        raio = MAPA_RAIO_PAUSA
+        if delta > 0 and nd > 0 and len(u) > 1:
+            # 1.6.8: modelo de BURACO (a dublagem nao tem o pedaco do filme logo depois da emenda): conta A antes da
+            # emenda e B depois do buraco; o buraco nao conta para nenhum dos dois
+            sA = semelhanca_em(u, A["atraso"])
+            sB = semelhanca_em(np.concatenate([u, u[-1] + 1 + np.arange(nd + 1)]), B["atraso"])
+            CA = np.concatenate([[0.0], np.cumsum(sA)])
+            CB = np.concatenate([[0.0], np.cumsum(sB)])
+            idx = np.arange(len(u) + 1)
+            D = CA + (CB[-1] - CB[np.minimum(idx + nd, len(CB) - 1)])
+            raio, tolerancia = MAPA_RAIO_PAUSA_BURACO, MAPA_TOLERANCIA_BURACO
+        else:
+            D = np.concatenate([[0.0], np.cumsum(semelhanca_em(u, A["atraso"]) - semelhanca_em(u, B["atraso"]))])
+            tolerancia = MAPA_TOLERANCIA
         melhor = float(D.max())
         t_esc = float(tc[int(np.argmax(D))])
-        delta = B["atraso"] - A["atraso"]
-        quase = (D >= melhor - MAPA_TOLERANCIA) & (np.abs(tc - t_esc) <= MAPA_RAIO_PAUSA)
+        quase = (D >= melhor - tolerancia) & (np.abs(tc - t_esc) <= raio)
         if energia_dub is not None and len(energia_dub) and quase.sum() > 1:
             cands = tc[quase]
             custos = np.empty(len(cands))
@@ -764,7 +986,7 @@ def mapa_trechos(a, b, taxa, centro_s, energia_dub=None, taxa_energia=100.0, dur
     for fi, ff, di in pedacos:
         dentro = (tempos >= fi) & (tempos < ff)
         atr_mapa[dentro] = fi - di
-    ok = np.abs(atr_mapa - (q0 + melhor_q) / taxa) <= 0.045
+    ok = np.abs(atr_mapa - L[melhor_q] / taxa) <= 0.045
     concord = float(100.0 * (ok & conf).sum() / conf.sum()) if conf.sum() else 0.0
     prog(1.0)
     for t in trechos:
@@ -777,11 +999,12 @@ def mapa_trechos(a, b, taxa, centro_s, energia_dub=None, taxa_energia=100.0, dur
 
 
 def mapa_com_velocidade(a, b, taxa, r, centro_s, energia=None, taxa_energia=100.0, dur_filme=None, dur_dub=None,
-                        alcance_s=MAPA_ALCANCE, msg=None, prog=None, cancelar=None, voltas=2):
+                        alcance_s=MAPA_ALCANCE, msg=None, prog=None, cancelar=None, voltas=2, bandas=None):
     """
     mapa_trechos() com a dublagem esticada pela velocidade r (tempo_filme = r * tempo_dub + atraso) e,
     se os trechos mostrarem uma inclinacao comum (velocidade quase certa, mas nao exata), refaz o mapa
     com a velocidade corrigida, ate `voltas` vezes, enquanto a pontuacao total melhorar.
+    bandas: 1.6.8: faixas de atraso a examinar (bandas_do_mapa), as mesmas nas voltas.
     b, energia e dur_dub no tempo ORIGINAL da dublagem. Devolve (mapa, r_final); pedacos no tempo esticado.
     """
     msg = msg or (lambda m: None)
@@ -792,7 +1015,7 @@ def mapa_com_velocidade(a, b, taxa, r, centro_s, energia=None, taxa_energia=100.
             e = np.interp(np.arange(int(len(e) * r_)) / r_, np.arange(len(e)), e).astype(np.float32)
         return mapa_trechos(a, reamostrar(b, r_), taxa, centro_s, energia_dub=e, taxa_energia=taxa_energia,
                             dur_filme=dur_filme, dur_dub=(dur_dub or b.shape[1] / taxa) * r_, alcance_s=alcance_s,
-                            msg=msg, prog=prog, cancelar=cancelar)
+                            msg=msg, prog=prog, cancelar=cancelar, bandas=bandas)
     m = rodar(r)
     for _ in range(voltas):
         s_ = m["deriva"]
@@ -1005,146 +1228,26 @@ def detectar_rapido(ler_filme, ler_dub, dur_filme, dur_dub, max_offset=180.0, to
 
 
 # ----------------------------------------------------------------- MUSICA num videoclipe
-# O "filme" e o videoclipe (com o som ruim: VHS, TV, internet) e a "dublagem" e a musica em alta qualidade. E a MESMA
-# gravacao dos dois lados, entao a medicao pode ser bem mais exigente que com vozes diferentes:
-#   * os dois arquivos sao curtos: le tudo (sem a analise rapida) e usa janelas curtas (~1/15 do clipe, 8 a 30 s);
-#   * as janelas sao do CLIPE: onde ele nao tem a musica (falas, vinheta, o silencio depois do fade) a janela
-#     simplesmente nao bate, em vez de achar um refrao parecido em outro ponto da musica;
-#   * cada janela e procurada perto de onde deveria estar (+-5 s) e, se nao bater, na musica inteira (edicoes
-#     diferentes: um refrao a menos no clipe, por exemplo);
-#   * uma reta robusta (Theil-Sen) pelos trechos da o atraso e a velocidade exata (fita ou captura um pouco mais
-#     lenta, NTSC 0,1%...), com tolerancia de 25 ms. Trechos fora da reta, em sequencia e concordando entre si, sao
-#     uma edicao diferente: CORTES (sincronia trecho por trecho).
-MUSICA_NCC_MIN = 0.45      # semelhanca minima (correlacao normalizada, -1 a 1) para um trecho do clipe valer
-MUSICA_Z_MIN = 3.0         # ... junto com uma pontuacao minima (a musica se repete: picos vizinhos sao altos)
-
-
-def _casar_musica(fw, f0, dub_feat, d0, r, taxa=TAXA_AUDIO):
-    """
-    Como _casar(), mas devolve tambem a correlacao NORMALIZADA no pico (-1 a 1). Numa musica a pontuacao z fica baixa
-    mesmo no lugar certo (batidas e refroes repetidos fazem picos vizinhos altos); a correlacao normalizada diz se o
-    trecho do clipe e de fato aquele pedaco da musica. Devolve (atraso_s, z, ncc) ou (None, 0, 0).
-    """
-    br = reamostrar(dub_feat, r)
-    folga = br.shape[1] - fw.shape[1]
-    if folga < 2 * taxa:
-        return None, 0.0, 0.0
-    c = correlacao(br, fw, 0, folga)
-    lag, z = pico(c, 0, taxa)
-    k = int(np.argmax(c))
-    seg = br[:, k:k + fw.shape[1]]
-    den = float(np.sqrt(np.sum(seg.astype(np.float64) ** 2) * np.sum(fw.astype(np.float64) ** 2)))
-    ncc = float(np.sum(seg.astype(np.float64) * fw[:, :seg.shape[1]]) / den) if den > 0 else 0.0
-    return f0 - r * d0 - lag, z, ncc
-
-
-def _interpretar_musica(janelas, falhas, escolhido, tol_s):
-    boas = sorted(janelas, key=lambda j: j["t"])         # (so entram os trechos aceitos)
-    r = escolhido["r"]
-    res = {"r": r, "janelas": janelas, "n_boas": len(boas), "n_total": len(janelas) + len(falhas),
-           "z_mediano": float(np.median([j["z"] for j in boas])) if boas else 0.0,
-           "grupos": [], "extra_r": 1.0, "falhas": list(falhas), "tempo_grupos": "filme"}
-    if len(boas) < 3:
-        res.update(status="BAIXA_CONFIANCA", atraso=escolhido["offset"])
-        return res
-    t = np.array([j["t"] for j in boas])
-    y = np.array([j["offset"] for j in boas])
-    m, c = theil_sen(t, y)                         # atraso = c + m * tempo_do_clipe
-    resid = y - (m * t + c)
-    dentro = np.abs(resid) <= tol_s
-    edicao = False                                 # 2+ trechos seguidos fora da reta, concordando entre si
-    i = 0
-    while i < len(boas):
-        if not dentro[i]:
-            j = i
-            while j + 1 < len(boas) and not dentro[j + 1] and abs(resid[j + 1] - resid[j]) <= 2 * tol_s:
-                j += 1
-            if j > i:
-                edicao = True
-                break
-            i = j + 1
-        else:
-            i += 1
-    if dentro.mean() >= 0.7 and not edicao:
-        ti, yi = t[dentro], y[dentro]
-        m, c = theil_sen(ti, yi)
-        # a reta e bem medida (cada trecho erra ~1 ms): uma deriva de mais de 3 ms ao longo da musica ja e corrigida
-        if abs(m) < 1e-6 or abs(m) * float(ti.max() - ti.min()) <= min(tol_s / 2, 0.003):
-            res.update(status="OK" if abs(r - 1.0) < 1e-9 else "VELOCIDADE", atraso=float(np.median(yi)))
-        else:
-            res.update(status="DERIVA", extra_r=1.0 / (1.0 - m), atraso=c / (1.0 - m))
-        return res
-    grupos = []
-    for j in boas:                                 # trechos seguidos com o mesmo atraso
-        if grupos and abs(j["offset"] - np.median(grupos[-1]["y"])) <= max(4 * tol_s, 0.1):
-            grupos[-1]["y"].append(j["offset"])
-            grupos[-1]["fim"] = j["t"]
-        else:
-            grupos.append({"ini": j["t"], "fim": j["t"], "y": [j["offset"]]})
-    res["grupos"] = [{"ini": g["ini"] - 5, "fim": g["fim"] + 5, "atraso": float(np.median(g["y"]))} for g in grupos]
-    maior = max(grupos, key=lambda g: (len(g["y"]), -g["ini"]))
-    res.update(status="CORTES", atraso=float(np.median(maior["y"])))
-    return res
-
-
+# O "filme" e o videoclipe (com o som ruim: VHS, TV, internet) e a "dublagem" e a musica em alta qualidade (a master).
+# E a MESMA gravacao dos dois lados, entao a medicao e bem mais exigente que com vozes diferentes, e desde a 1.6 e
+# feita pelo ALINHAMENTO GUIADO POR REFERENCIA (EternalDub_alinhamento.py):
+#   * continuidade primeiro: um trecho do clipe que bate "tao bem quanto" um compasso antes ou depois (musica
+#     repetitiva) nunca vence o lugar esperado. Na 1.5 cada trecho escolhia sozinho o melhor lugar; numa introducao
+#     em loop dois trechos seguidos caiam no compasso vizinho e a musica inteira virava "CORTES diferentes" (falso);
+#   * um corte so vale com prova dos dois lados (antes bate num lugar da master; depois, em outro, e nao mais no
+#     primeiro). Defeitos da fita (mudez, estatica) e falas por cima nao sao cortes: a master segue inteira;
+#   * velocidade, atraso de cada trecho e a curva lenta da fita saem da propria forma de onda (fracao de ms).
 def analisar_musica(xa, xb, max_offset_s=None, tolerancia_ms=TOLERANCIA_MUSICA_MS, janela_s=None, faixa_dub=0,
-                    cancelar=None, msg=None):
+                    cancelar=None, msg=None, prog=None):
     """
-    Deteccao para MUSICA num videoclipe (veja acima). xa: audio do clipe; xb: da musica (mono, SR_AUDIO, float32,
-    tempo original). Mesmo formato de resultado de analisar(); os tempos dos grupos sao do clipe (tempo_grupos =
-    'filme'). Convencao: tempo_clipe = r * tempo_musica + atraso.
+    Deteccao para MUSICA num videoclipe. xa: audio do clipe; xb: da musica (mono, SR_AUDIO, float32, tempo original).
+    Mesmo formato de resultado de analisar(), mais os campos do alinhamento guiado por referencia (pedacos, cortes
+    provados, candidatos rejeitados, defeitos do clipe: veja EternalDub_alinhamento.alinhar). Os tempos dos grupos
+    sao do clipe (tempo_grupos = 'filme'). Convencao: tempo_clipe = r * tempo_musica + atraso.
+    (tolerancia_ms e janela_s ficaram da 1.5 e nao sao mais usados: a prova de cada corte tem as proprias regras.)
     """
-    msg = msg or (lambda m: None)
-    taxa = TAXA_AUDIO
-    a, b = caracteristicas_audio(xa), caracteristicas_audio(xb)
-    dur_f, dur_d = a.shape[1] / taxa, b.shape[1] / taxa
-    max_offset_s = float(max_offset_s or (max(dur_f, dur_d) + 5.0))
-    escolhido, tabela = busca_global(a, b, taxa, max_offset_s, CANDIDATOS_MUSICA)
-    r, off0 = escolhido["r"], escolhido["offset"]
-    # velocidade de fita/quadros muda o TOM junto: para comparar trecho a trecho, a musica e tocada na velocidade do
-    # clipe (como o clipe a tocou). Diferencas pequenas (<0,3%) nao mexem no tom o bastante para importar.
-    if abs(r - 1.0) > 0.003:
-        n = int(len(xb) * r)
-        bw = caracteristicas_audio(np.interp(np.arange(n) / r, np.arange(len(xb)), xb).astype(np.float32))
-        rw = 1.0
-    else:
-        bw, rw = b, r
-    dur_w = bw.shape[1] / taxa
-    J = float(janela_s or min(30.0, max(8.0, dur_f / 15.0)))
-    w = int(round(J * taxa))
-    janelas, falhas = [], []
-    for i0 in range(0, max(1, a.shape[1] - w + 1), max(1, int(round(J / 2 * taxa)))):
-        if cancelar is not None and cancelar.is_set():
-            raise Cancelado()
-        f0 = i0 / taxa
-        fw = a[:, i0:i0 + w]
-        if fw.shape[1] < w:
-            break
-        u0 = (f0 - off0) / rw                      # onde o trecho do clipe deveria estar (na musica de trabalho)
-        achou = None
-        # perto de onde deveria estar; senao, na musica inteira (edicao diferente), exigindo bem mais
-        for folga, z_min, ncc_min in ((5.0, MUSICA_Z_MIN, MUSICA_NCC_MIN), (max_offset_s, Z_MIN_JANELA + 2.0, 0.5)):
-            d0, d1 = max(0.0, u0 - folga), min(dur_w, u0 + J / rw + folga)
-            k0, k1 = int(d0 * taxa), int(d1 * taxa)
-            if (k1 - k0) * rw < w + 2 * taxa:
-                continue
-            off, z, ncc = _casar_musica(fw, f0, bw[:, k0:k1], k0 / taxa, rw, taxa)
-            if off is not None and ((z >= z_min and ncc >= ncc_min) or (z >= Z_MIN_JANELA + 2.0 and ncc >= 0.3)):
-                achou = {"t": f0 + J / 2, "offset": off, "z": z, "ncc": ncc}
-                break
-        if achou:
-            janelas.append(achou)
-        else:
-            falhas.append(f0 + J / 2)
-    res = _interpretar_musica(janelas, falhas, escolhido, tolerancia_ms / 1000.0)
-    res.update(metodo="audio", modo="completo", faixa_dub=faixa_dub, escolhido=escolhido, tabela=tabela,
-               musica=True, ncc_mediano=float(np.median([j["ncc"] for j in janelas])) if janelas else 0.0)
-    if res["status"] == "BAIXA_CONFIANCA":
-        res["confianca"] = "BAIXA"
-    else:
-        res["confianca"] = "ALTA" if res["ncc_mediano"] >= 0.6 and res["n_boas"] >= 5 and \
-            res["status"] != "CORTES" else "MEDIA"
-    return res
+    import EternalDub_alinhamento as alinhamento        # (so numpy; importado aqui para o detector rodar sozinho)
+    return alinhamento.alinhar(xa, xb, SR_AUDIO, max_offset_s, cancelar, msg, prog, faixa_dub)
 
 
 # ----------------------------------------------------------------- relatorio
@@ -1155,6 +1258,60 @@ def fmt_ms(s):
 def mmss(s):
     s = max(0, int(s))
     return "%d:%02d" % (s // 60, s % 60)
+
+
+def _tempo_ms(t):
+    """m:ss.mmm (os cortes de uma musica precisam de milissegundo)."""
+    ms = int(round(max(0.0, t) * 1000))
+    return "%d:%02d.%03d" % (ms // 60000, ms // 1000 % 60, ms % 1000)
+
+
+def _relatorio_musica(res, p):
+    """
+    O resultado do alinhamento guiado por referencia (musica num videoclipe), com as mesmas frases da janela: os
+    cortes provados, os defeitos do clipe que NAO cortam nada e os candidatos recusados. (Na janela, os cortes
+    provados sao aplicados a faixa; aqui so sao listados. O --mapa e das dublagens e nao serve para musica.)
+    """
+    if not res.get("pedacos"):
+        p(tr("Não encontrei a música no som do clipe."))
+        p(tr("Melhor palpite (NÃO confie): %s") % fmt_ms(res["atraso"]))
+        return
+    if not res.get("forma_de_onda"):
+        p(tr("ATENÇÃO: o clipe e a música batem no ritmo, mas não deu para conferir pela forma de onda (outra "
+             "masterização muito diferente, ou velocidade corrigida mantendo o tom?). A sincronia vale como "
+             "aproximação e nenhum corte é proposto: confira de ouvido (F8)."))
+    else:
+        p(tr("O clipe bate com a master em %.0f%% da música (conferido pela forma de onda; sobra %.1f ms).")
+          % (100.0 * res.get("cobertura", 0.0), max(0.1, res.get("resto_ms", 0.0))))
+    p(tr("ATRASO SUGERIDO: %s   (confiança %s)") % (fmt_ms(res["atraso"]), rot_conf(res["confianca"])))
+    atempo = float(res.get("atempo") or 1.0)
+    if abs(atempo - 1.0) > 1e-9:
+        p(tr("Velocidade corrigida como fita: x%.5f (o tom muda %+.1f cents).")
+          % (1.0 / atempo, 1200.0 * float(np.log2(atempo))))
+    cortes = res.get("cortes") or []
+    if cortes:
+        p(tr("Cortes de edição provados pelo som do clipe: %d") % len(cortes))
+    for c in cortes:
+        if c["tipo"] == "pausa":
+            linha = tr("%s: o clipe para a música por %.2f s (entra silêncio e ela continua de onde parou)") % (
+                _tempo_ms(c["t"]), c["silencio_s"])
+        else:
+            texto = tr("%s: o clipe pula %.3f s da música (esse pedaço da master sai)") if c["salto_s"] >= 0 else \
+                tr("%s: o clipe volta %.3f s na música (esse pedaço da master toca de novo)")
+            linha = texto % (_tempo_ms(c["t"]), abs(c["salto_s"]))
+            if c["tipo"] == "micro":
+                linha += " " + tr("[salto pequeno: quadros perdidos na captura ou emenda da fita]")
+        p("   " + linha + "  " + tr("(prova: bate %.2f antes e %.2f depois)") % (c["ncc_antes"], c["ncc_depois"]))
+    nomes = {"mudez": tr("mudez"), "ruido": tr("ruído ou estática"), "outro_som": tr("outro som por cima")}
+    defeitos = res.get("defeitos") or []
+    for d in defeitos[:20]:
+        p(tr("   defeito do clipe de %s a %s (%s): NÃO é corte; a master segue inteira ali")
+          % (_tempo_ms(d["ini"]), _tempo_ms(d["fim"]), nomes.get(d["tipo"], d["tipo"])))
+    if len(defeitos) > 20:
+        p(tr("   ... e mais %d defeitos do clipe (todos ignorados)") % (len(defeitos) - 20))
+    for x in res.get("rejeitados") or []:
+        p(tr("   candidato a corte em %s (%+.0f ms) recusado: sem prova dos dois lados; a master segue inteira ali")
+          % (_tempo_ms(x["t"]), 1000.0 * x["salto_s"]))
 
 
 def relatorio(res, out):
@@ -1170,6 +1327,10 @@ def relatorio(res, out):
               % ", ".join(mmss(t) for t in res["falhas"]))
     p(tr("Trechos confiáveis: %d de %d  (pontuação mediana: %.1f)") %
       (res["n_boas"], res["n_total"], res["z_mediano"]))
+    if res.get("motor") == "referencia":                 # musica num videoclipe (1.6)
+        _relatorio_musica(res, p)
+        p("")
+        return
     st = res["status"]
     atempo = 1.0 / (res["r"] * res["extra_r"])
     conf = rot_conf(res["confianca"])

@@ -103,9 +103,10 @@ class TestJanela(unittest.TestCase):
 
     def setUp(self):
         self.j = gui.Janela()
+        self.j._confirmar = lambda texto: True              # (perguntas de sim/nao: sem janela modal nos testes)
         self.j.show()
         self.j._carregar_filme(self.film_arq)
-        self.j._adicionar_arquivos([self.dub_arq])
+        self.j._adicionar_arquivos([self.dub_arq], escolha=sinais.ESCOLHA_DUB)
         self.assertEqual(len(self.j.dubs), 1)
         self.d = self.j.dubs[0]
         chaves = {(self.film_arq, 0), (self.dub_arq, 0)}
@@ -306,8 +307,9 @@ class TestJanela(unittest.TestCase):
         self.assertGreater(parou_em, 26.0)
 
     def test_tocar_a_emenda_passa_pelo_silencio(self):
-        """3 s antes e 3 s depois da emenda de 2,5 s de silencio: no meio nao pode haver som."""
+        """3 s antes e 3 s depois da emenda de 2,5 s de silencio: no meio nao pode haver som (sem o original)."""
         self.mapa()
+        self.d.preservar_original = False
         j = self.j
         saidas = []
 
@@ -323,6 +325,53 @@ class TestJanela(unittest.TestCase):
         self.assertGreater(np.abs(pcm[:int(2.5 * 48000)]).max(), 1000)           # antes da emenda: som
         self.assertLess(np.abs(pcm[int(3.2 * 48000):int(5.3 * 48000)]).max(), 50)   # no silencio inserido: nada
         self.assertAlmostEqual(j.onda.cabeca, 33.0, delta=0.7)                   # a linha azul foi ate o fim
+
+    def test_tocar_a_emenda_com_o_original(self):
+        """1.6.8: no buraco de 2,5 s toca o audio original do filme (o padrao)."""
+        self.mapa()
+        j = self.j
+        self.assertTrue(self.d.preservar_original)
+        saidas = []
+
+        def nova_saida():
+            saidas.append(SaidaFalsa())
+            return saidas[-1]
+        j.player._fabrica = nova_saida
+        j.onda.emenda_sel = 0
+        j.acao_ouvir_emenda()
+        self.assertTrue(esperar(lambda: not j.player.tocando(), 25.0), "a previa nao terminou")
+        pcm = np.frombuffer(bytes(saidas[-1].dados), dtype="<i2").reshape(-1, 2)[:, 0]
+        self.assertGreater(np.abs(pcm[int(3.2 * 48000):int(5.3 * 48000)]).max(), 1000)   # o original toca
+
+    def test_linha_do_original(self):
+        """1.6.8: a linha 'Original' do painel (so em dublagens) e o azul na onda."""
+        self.mapa()
+        j = self.j
+        j.tab.selectRow(0)
+        QApplication.processEvents()
+        self.assertTrue(j.caixa_preservar.isVisible())
+        self.assertTrue(j.chk_preservar.isChecked())
+        self.assertIn("6.5 s", j.lbl_preservar.text().replace(",", "."))      # 2 s + 2,5 s + 2 s
+        # o comeco (antes do 1o pedaco), o buraco de 2,5 s e o fim (a dublagem acaba antes do filme)
+        self.assertEqual([(round(a, 2), round(b, 2)) for a, b in j.onda.originais],
+                         [(0.0, 2.0), (30.0, 32.5), (118.0, 120.0)])
+        self.assertEqual(j.cmb_faixa_original.count(), 1 + len(j.film.audios))      # automatico + as faixas do filme
+        j.chk_preservar.setChecked(False)
+        QApplication.processEvents()
+        self.assertFalse(self.d.preservar_original)
+        self.assertEqual(j.onda.originais, [])
+        self.assertFalse(j.cmb_faixa_original.isEnabled())
+        j.chk_igualar.setChecked(False)
+        self.assertFalse(self.d.original_igualar)
+
+    def test_desligado_aparece_desligado(self):
+        """1.6.8: no tema escuro, um item desligado tem outra cor (antes parecia ligado: 'botao decorativo')."""
+        from PySide6.QtGui import QPalette
+        gui.tema_escuro(QApplication.instance())
+        p = QApplication.instance().palette()
+        for papel in (QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText, QPalette.ColorRole.WindowText):
+            self.assertNotEqual(p.color(QPalette.ColorGroup.Disabled, papel),
+                                p.color(QPalette.ColorGroup.Active, papel))
 
     def test_trocar_o_modo_enquanto_toca(self):
         self.mapa()

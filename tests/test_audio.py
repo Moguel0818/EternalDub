@@ -71,6 +71,21 @@ class TestPrevia(unittest.TestCase):
 
     JANELAS = [(0.0, 8.0), (5.3, 12.1), (19.0, 26.0), (38.0, 45.0), (30.0, 31.0), (57.0, 59.0)]
 
+    def test_a_primeira_amostra_nao_ganha_fade(self):
+        """
+        1.6: um pedaco que comeca na PRIMEIRA amostra da faixa entra sem a subida de 8 ms (a 1.5 abafava o primeiro
+        ataque de toda faixa montada por pedacos). Uma emenda no meio continua cruzando suave.
+        """
+        F = int(round(0.008 * SR))
+        x = sinais.decodificar(self.dub)
+        y = self.final(core.Dublagem(arquivo=self.dub, faixa=0, trechos=[[2.0, 1e7, 0.0]]), "comeco")
+        a = int(2.0 * SR)
+        self.assertFalse(np.abs(y[:a]).max() > 1e-4)                       # antes: silencio
+        self.assertLess(float(np.abs(y[a:a + F] - x[:F]).max()), 2e-4)     # os primeiros 8 ms: identicos
+        self.assertGreater(float(np.abs(x[:F]).max()), 0.2)                # (e ali ja ha som)
+        y = self.final(core.Dublagem(arquivo=self.dub, faixa=0, trechos=[[2.0, 1e7, 1.0]]), "meio")
+        self.assertLess(float(np.abs(y[a:a + 4]).max()), 0.05)             # entrar no meio: sobe do zero
+
     def test_dub_igual_ao_arquivo_final(self):
         d = self.dublagem()
         self.comparar(d, self.JANELAS, self.final(d, "final1"))
